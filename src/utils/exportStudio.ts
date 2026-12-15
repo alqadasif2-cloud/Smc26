@@ -8,7 +8,15 @@ import androidAppBuildRaw from '../../android-app/app/build.gradle.kts?raw';
 import androidManifestRaw from '../../android-app/app/src/main/AndroidManifest.xml?raw';
 import androidIconRaw from '../../android-app/app/src/main/res/drawable/ic_smc_launcher.xml?raw';
 import androidThemesRaw from '../../android-app/app/src/main/res/values/themes.xml?raw';
+import androidStringsRaw from '../../android-app/app/src/main/res/values/strings.xml?raw';
+import androidAccessibilityRaw from '../../android-app/app/src/main/res/xml/accessibility_config.xml?raw';
 import androidMainActivityRaw from '../../android-app/app/src/main/java/com/smc/phone/MainActivity.kt?raw';
+import ytMacroActivityRaw from '../../android-app/app/src/main/java/com/smc/phone/ytmacro/YtMacroActivity.kt?raw';
+import ytMacroServiceRaw from '../../android-app/app/src/main/java/com/smc/phone/ytmacro/MacroService.kt?raw';
+import ytMacroStoreRaw from '../../android-app/app/src/main/java/com/smc/phone/ytmacro/MacroStore.kt?raw';
+import ytScreenshotSaverRaw from '../../android-app/app/src/main/java/com/smc/phone/ytmacro/ScreenshotSaver.kt?raw';
+import ytAdBlockerRaw from '../../android-app/app/src/main/java/com/smc/phone/ytmacro/YoutubeAdBlocker.kt?raw';
+import ytAutoQualityRaw from '../../android-app/app/src/main/java/com/smc/phone/ytmacro/YoutubeAutoQuality.kt?raw';
 
 const STANDALONE_WORKFLOW_YML = `name: Build SMC Phone APK
 
@@ -106,7 +114,15 @@ export async function downloadAndroidGitHubZip(): Promise<void> {
   zip.file('app/src/main/AndroidManifest.xml', androidManifestRaw);
   zip.file('app/src/main/res/drawable/ic_smc_launcher.xml', androidIconRaw);
   zip.file('app/src/main/res/values/themes.xml', androidThemesRaw);
+  zip.file('app/src/main/res/values/strings.xml', androidStringsRaw);
+  zip.file('app/src/main/res/xml/accessibility_config.xml', androidAccessibilityRaw);
   zip.file('app/src/main/java/com/smc/phone/MainActivity.kt', androidMainActivityRaw);
+  zip.file('app/src/main/java/com/smc/phone/ytmacro/YtMacroActivity.kt', ytMacroActivityRaw);
+  zip.file('app/src/main/java/com/smc/phone/ytmacro/MacroService.kt', ytMacroServiceRaw);
+  zip.file('app/src/main/java/com/smc/phone/ytmacro/MacroStore.kt', ytMacroStoreRaw);
+  zip.file('app/src/main/java/com/smc/phone/ytmacro/ScreenshotSaver.kt', ytScreenshotSaverRaw);
+  zip.file('app/src/main/java/com/smc/phone/ytmacro/YoutubeAdBlocker.kt', ytAdBlockerRaw);
+  zip.file('app/src/main/java/com/smc/phone/ytmacro/YoutubeAutoQuality.kt', ytAutoQualityRaw);
 
   const blob = await zip.generateAsync({ type: 'blob' });
   triggerBlobDownload(blob, 'SMC-Phone-GitHub-APK.zip');

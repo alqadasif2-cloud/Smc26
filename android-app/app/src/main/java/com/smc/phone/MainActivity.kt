@@ -23,6 +23,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
 import android.view.GestureDetector
@@ -56,6 +57,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.tabs.TabLayout
+import com.smc.phone.ytmacro.MacroService
+import com.smc.phone.ytmacro.MacroStore
+import com.smc.phone.ytmacro.YtMacroActivity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -162,6 +166,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_ANSWER = 5
         private const val TAB_ALERTS = 6
         private const val TAB_LOG = 7
+        private const val TAB_YTMACRO = 8
 
         // Modern dark trading terminal palette
         private const val COL_BG = "#0B1120"
@@ -500,6 +505,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etFbSecret: EditText
     private lateinit var tvDiagInfo: TextView
 
+    // Tab 8: YT Macro views
+    private lateinit var tvYtMacroStatus: TextView
+
     private val settingsSendRunnable = Runnable {
         val params = pendingSettingsObj ?: collectParams()
         sendAction("set", params, quiet = true)
@@ -584,6 +592,7 @@ class MainActivity : AppCompatActivity() {
         if (normCode(pairCode).length >= 12 && connModeIdx != 2) {
             scanLocalNetworkAsync(silent = true)
         }
+        refreshYtMacroStatus()
     }
 
     override fun onPause() {
@@ -847,7 +856,7 @@ class MainActivity : AppCompatActivity() {
             setSelectedTabIndicatorHeight(dp(3))
             setTabTextColors(Color.parseColor("#94A3B8"), Color.parseColor("#F8FAFC"))
         }
-        val tabTitles = listOf("التحكم", "📈 الرسم البياني", "الأوامر", "البيانات", "الملف txt", "التحليل", "🔔 التنبيهات", "السجل والربط")
+        val tabTitles = listOf("التحكم", "📈 الرسم البياني", "الأوامر", "البيانات", "الملف txt", "التحليل", "🔔 التنبيهات", "السجل والربط", "🎬 YT Macro")
         tabTitles.forEach { title -> tabLayout.addTab(tabLayout.newTab().setText(title)) }
         root.addView(tabLayout)
 
@@ -869,7 +878,8 @@ class MainActivity : AppCompatActivity() {
         val t5 = buildAnswerTab()
         val t6 = buildAlertsTab()
         val t7 = buildLogBridgeTab()
-        tabContainers.addAll(listOf(t0, t1, t2, t3, t4, t5, t6, t7))
+        val t8 = buildYtMacroTab()
+        tabContainers.addAll(listOf(t0, t1, t2, t3, t4, t5, t6, t7, t8))
         tabContainers.forEachIndexed { idx, view ->
             view.visibility = if (idx == 0) View.VISIBLE else View.GONE
             contentHost.addView(view)
@@ -891,6 +901,8 @@ class MainActivity : AppCompatActivity() {
                 } else if (tab.position == TAB_ALERTS) {
                     pullContentAsync("alerts", saveToDownloads = false)
                     pullContentAsync("watch", saveToDownloads = false)
+                } else if (tab.position == TAB_YTMACRO) {
+                    refreshYtMacroStatus()
                 }
             }
             override fun onTabUnselected(tab: TabLayout.Tab) {}
@@ -2973,6 +2985,72 @@ class MainActivity : AppCompatActivity() {
 
         scroll.addView(box)
         return scroll
+    }
+
+    // ---------- Tab 8: YT Macro Section ----------
+    private fun buildYtMacroTab(): View {
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(24))
+        }
+
+        val cMain = card(box, "🎬 قسم YT Macro المدمج")
+        cMain.addView(TextView(this).apply {
+            text = "واجهة YT Macro الكاملة مدمجة هنا داخل تطبيق SMC: فتح يوتيوب داخل التطبيق، مانع الإعلانات، الوضع التلقائي (أعلى دقة 4K + وضع عريض + لقطة شاشة)، وتسجيل وإعادة تشغيل النقرات والروابط."
+            setTextColor(Color.parseColor(COL_TEXT_SECONDARY))
+            textSize = 13f
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        tvYtMacroStatus = TextView(this).apply {
+            setTextColor(Color.parseColor(COL_TEXT_PRIMARY))
+            textSize = 13f
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setBackgroundColor(Color.parseColor(COL_SURFACE))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+        }
+        cMain.addView(tvYtMacroStatus)
+
+        cMain.addView(makeBtn("🚀 فتح واجهة YT Macro الكاملة", "#DC2626") {
+            startActivity(Intent(this, YtMacroActivity::class.java))
+        })
+
+        cMain.addView(makeBtn("⚙️ فتح إعدادات إمكانية الوصول (لتفعيل الخدمة)", "#334155") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+
+        refreshYtMacroStatus()
+        scroll.addView(box)
+        return scroll
+    }
+
+    private fun refreshYtMacroStatus() {
+        if (!::tvYtMacroStatus.isInitialized) return
+        val serviceOn = MacroService.instance != null
+        val macroCount = MacroStore.names(this).size
+        val linkCount = try {
+            val prefs = getSharedPreferences("ytmacro_prefs", Context.MODE_PRIVATE)
+            val rawJson = prefs.getString("named_links_json", null)
+            if (!rawJson.isNullOrBlank()) {
+                JSONArray(rawJson).length()
+            } else {
+                val legacy = prefs.getString("video_links", "") ?: ""
+                legacy.lines().count { it.isNotBlank() }
+            }
+        } catch (_: Exception) {
+            0
+        }
+        tvYtMacroStatus.text = buildString {
+            append(if (serviceOn) "خدمة إمكانية الوصول: مفعّلة ✅" else "خدمة إمكانية الوصول: غير مفعّلة ❌")
+            append("\nالتسجيلات المحفوظة: $macroCount")
+            append("\nالروابط المحفوظة: $linkCount")
+        }
     }
 
     private fun applyPrefsToSettingsUi() {
