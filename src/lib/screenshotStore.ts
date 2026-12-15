@@ -18,6 +18,13 @@ function notifyUpdated(): void {
   }
 }
 
+export interface SaveVerifiedResult {
+  ok: boolean;
+  shot?: CapturedShot;
+  reason?: string;
+  shots: CapturedShot[];
+}
+
 export const ScreenshotStore = {
   load(): CapturedShot[] {
     try {
@@ -42,8 +49,20 @@ export const ScreenshotStore = {
     return memoryFallback;
   },
 
-  add(dataUrl: string, label?: string | null): CapturedShot[] {
+  addAndVerify(dataUrl: string, label?: string | null): SaveVerifiedResult {
     const current = this.load();
+    if (
+      typeof dataUrl !== 'string' ||
+      !dataUrl.startsWith('data:image/') ||
+      dataUrl.length < 1000
+    ) {
+      return {
+        ok: false,
+        reason: 'بيانات الصورة الملتقطة غير صالحة أو فارغة',
+        shots: current,
+      };
+    }
+
     const safeLabel = (label || '')
       .trim()
       .replace(/[\\/:*?"<>|\s]+/g, '_')
@@ -59,7 +78,28 @@ export const ScreenshotStore = {
     };
     const next = [entry, ...current].slice(0, 30);
     this.saveAll(next);
-    return next;
+
+    const verifiedList = this.load();
+    const persisted = verifiedList.find(
+      (item) => item.id === entry.id && item.dataUrl === dataUrl && item.dataUrl.length >= 1000
+    );
+    if (!persisted) {
+      return {
+        ok: false,
+        reason: 'تعذّر التحقق من حفظ الصورة في ذاكرة المتصفح',
+        shots: current,
+      };
+    }
+
+    return {
+      ok: true,
+      shot: persisted,
+      shots: verifiedList,
+    };
+  },
+
+  add(dataUrl: string, label?: string | null): CapturedShot[] {
+    return this.addAndVerify(dataUrl, label).shots;
   },
 
   remove(id: string): CapturedShot[] {

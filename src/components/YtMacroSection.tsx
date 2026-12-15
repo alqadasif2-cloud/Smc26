@@ -13,7 +13,7 @@ import {
   Upload,
   Youtube,
 } from 'lucide-react';
-import { ActiveCursor, YouTubeStage } from './YouTubeStage';
+import { ActiveCursor, ScreenshotMeta, YouTubeStage } from './YouTubeStage';
 import { LinkStore, NamedLink } from '../lib/linkStore';
 import { MacroStore, Stroke, isSwipeStroke } from '../lib/macroStore';
 import { ScreenshotStore } from '../lib/screenshotStore';
@@ -84,6 +84,7 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
   const [autoLandscapeExpanded, setAutoLandscapeExpanded] = useState(false);
   const autoRunningRef = useRef(false);
   const autoTimersRef = useRef<number[]>([]);
+  const autoAdvanceGateRef = useRef<((res: { ok: boolean; reason?: string; meta?: ScreenshotMeta }) => void) | null>(null);
 
   const videoLinks = savedLinks.map((item) => item.url);
 
@@ -327,6 +328,7 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
 
   const handleStopAutoMode = (completed = false) => {
     autoRunningRef.current = false;
+    autoAdvanceGateRef.current = null;
     clearAutoTimers();
     setAutoModeRunning(false);
     setAutoLandscapeExpanded(false);
@@ -369,6 +371,7 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
       activeLinkIndexRef.current = idx;
       setActiveLinkIndex(idx);
       setAutoLandscapeExpanded(false);
+      autoAdvanceGateRef.current = null;
       setActiveVideoUrl(linkItem.url);
       setActiveVideoTitle(linkTitle);
       setAutoQualityLabel('تلقائي');
@@ -392,19 +395,60 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
         showToast(`تم تأكيد أعلى دقة لـ «${linkTitle}» ✅`);
       }, 3400);
 
-      const t4 = window.setTimeout(() => {
+      let captureAttempt = 0;
+      const requestVerifiedShot = () => {
         if (!autoRunningRef.current) return;
-        setAutoStatusText(`تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • التقاط الشاشة في الوضع العريض 📷...`);
+        setAutoStatusText(`تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • التصوير والتحقق من الوضع العريض والحفظ 📷...`);
+
+        const watchdogId = window.setTimeout(() => {
+          if (!autoRunningRef.current) return;
+          if (captureAttempt < 2) {
+            captureAttempt++;
+            setAutoStatusText(`تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • إعادة محاولة التصوير والتحقق (${captureAttempt}/2)...`);
+            requestVerifiedShot();
+          } else {
+            autoAdvanceGateRef.current = null;
+            showToast(`تعذّر تأكيد حفظ لقطة «${linkTitle}» قبل الانتقال للتالي ❌`);
+            handleStopAutoMode(false);
+          }
+        }, 3500);
+        autoTimersRef.current.push(watchdogId);
+
+        autoAdvanceGateRef.current = ({ ok, reason, meta }) => {
+          window.clearTimeout(watchdogId);
+          if (!autoRunningRef.current) return;
+          const isProperState = Boolean(ok && meta?.verified && meta.isLandscape && meta.width > meta.height);
+          if (isProperState) {
+            autoAdvanceGateRef.current = null;
+            setAutoStatusText(
+              `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • تم التحقق والحفظ (${meta?.width}×${meta?.height}) ✅ • الانتقال للتالي...`
+            );
+            showToast(`تم التحقق وحفظ لقطة «${linkTitle}» بوضعها الصحيح ✅`);
+            const nextTimer = window.setTimeout(() => {
+              if (!autoRunningRef.current) return;
+              setAutoLandscapeExpanded(false);
+              runStep(idx + 1);
+            }, 650);
+            autoTimersRef.current.push(nextTimer);
+          } else if (captureAttempt < 2) {
+            captureAttempt++;
+            setAutoStatusText(
+              `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • ${reason || 'إعادة التحقق من اللقطة'} (${captureAttempt}/2)...`
+            );
+            const retryTimer = window.setTimeout(requestVerifiedShot, 550);
+            autoTimersRef.current.push(retryTimer);
+          } else {
+            autoAdvanceGateRef.current = null;
+            showToast(`فشل التحقق من صحة أو حفظ لقطة «${linkTitle}»: ${reason || 'يرجى المحاولة'} ❌`);
+            handleStopAutoMode(false);
+          }
+        };
+
         setShotTriggerSignal((n) => n + 1);
-      }, 4700);
+      };
 
-      const t5 = window.setTimeout(() => {
-        if (!autoRunningRef.current) return;
-        setAutoLandscapeExpanded(false);
-        runStep(idx + 1);
-      }, 5700);
-
-      autoTimersRef.current.push(t1, t2, t3, t4, t5);
+      const t4 = window.setTimeout(requestVerifiedShot, 4700);
+      autoTimersRef.current.push(t1, t2, t3, t4);
     };
 
     runStep(0);
@@ -414,11 +458,37 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
     activeVideoTitleRef.current = activeVideoTitle;
   }, [activeVideoTitle]);
 
-  const handleScreenshotCaptured = (dataUrl: string) => {
-    const updated = ScreenshotStore.add(dataUrl, activeVideoTitleRef.current);
-    setScreenshots(updated.slice(0, 6).map((s) => s.dataUrl));
+  const handleScreenshotCaptured = (dataUrl: string, meta?: ScreenshotMeta) => {
+    const isAuto = autoRunningRef.current;
+    if (meta && !meta.verified) {
+      if (isAuto && autoAdvanceGateRef.current) {
+        autoAdvanceGateRef.current({ ok: false, reason: meta.reason || 'اللقطة غير صالحة', meta });
+      } else {
+        showToast(meta.reason || 'تعذّر اعتماد اللقطة — لم يتم الانتقال للتالي ❌');
+      }
+      return;
+    }
 
-    if (playingRef.current || autoRunningRef.current) {
+    const saveRes = ScreenshotStore.addAndVerify(dataUrl, activeVideoTitleRef.current);
+    setScreenshots(saveRes.shots.slice(0, 6).map((s) => s.dataUrl));
+
+    if (!saveRes.ok) {
+      if (isAuto && autoAdvanceGateRef.current) {
+        autoAdvanceGateRef.current({ ok: false, reason: saveRes.reason || 'فشل حفظ الصورة', meta });
+      } else {
+        showToast(`${saveRes.reason || 'فشل التحقق من حفظ الصورة'} — لم يتم الانتقال للتالي ❌`);
+      }
+      return;
+    }
+
+    if (isAuto) {
+      if (autoAdvanceGateRef.current) {
+        autoAdvanceGateRef.current({ ok: true, meta });
+      }
+      return;
+    }
+
+    if (playingRef.current) {
       return;
     }
 
@@ -450,9 +520,9 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
       setActiveLinkIndex(nextIdx);
       setActiveVideoUrl(nextItem.url);
       setActiveVideoTitle(nextItem.title);
-      showToast(`تم حفظ اللقطة والانتقال إلى «${nextItem.title}» (${nextIdx + 1}/${savedLinks.length}) ⏭️`);
+      showToast(`تم التحقق وحفظ اللقطة والانتقال إلى «${nextItem.title}» (${nextIdx + 1}/${savedLinks.length}) ✅`);
     } else if (savedLinks.length > 0 && recording) {
-      showToast('تم التقاط وحفظ آخر رابط في القائمة ✅');
+      showToast('تم التحقق والتقاط وحفظ آخر رابط في القائمة ✅');
     }
   };
 

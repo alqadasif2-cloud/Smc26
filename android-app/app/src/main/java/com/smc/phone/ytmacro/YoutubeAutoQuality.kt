@@ -6,6 +6,53 @@ package com.smc.phone.ytmacro
  */
 object YoutubeAutoQuality {
 
+    val LIVE_EDGE_SYNC_SCRIPT: String = """
+        (function() {
+            try {
+                var attempts = 0;
+                var timer = setInterval(function() {
+                    attempts++;
+                    if (attempts > 15) {
+                        clearInterval(timer);
+                        return;
+                    }
+                    var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                    var video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                    if (!player || !video) return;
+                    var isLive = false;
+                    if (typeof player.getVideoData === 'function') {
+                        var vd = player.getVideoData();
+                        if (vd && vd.isLive) isLive = true;
+                    }
+                    if (!isLive && typeof player.isLive === 'function' && player.isLive()) isLive = true;
+                    if (!isLive && window.location && window.location.pathname && window.location.pathname.indexOf('/live') !== -1) isLive = true;
+                    if (!isLive) {
+                        var lb = document.querySelector('.ytp-live-badge, ytm-badge-supported-renderer[data-style="BADGE_STYLE_TYPE_LIVE_NOW"], [data-is-live="true"], .ytp-time-display.ytp-live');
+                        if (lb) {
+                            var cs = window.getComputedStyle(lb);
+                            if (cs && cs.display !== 'none' && cs.visibility !== 'hidden') isLive = true;
+                        }
+                    }
+                    if (!isLive) return;
+                    var liveBadge = document.querySelector('.ytp-live-badge');
+                    if (liveBadge && !liveBadge.classList.contains('ytp-live-badge-is-livehead') && !liveBadge.disabled) {
+                        liveBadge.click();
+                    }
+                    if (typeof player.getDuration === 'function' && typeof player.seekTo === 'function') {
+                        var dur = player.getDuration();
+                        var cur = (typeof player.getCurrentTime === 'function') ? player.getCurrentTime() : 0;
+                        if (dur > 0 && (dur - cur) > 8) {
+                            player.seekTo(dur, true);
+                        }
+                        if (dur > 0 && (dur - cur) <= 8) {
+                            clearInterval(timer);
+                        }
+                    }
+                }, 500);
+            } catch (e) {}
+        })();
+    """.trimIndent()
+
     fun buildScript(runId: Int): String = """
         (function() {
             var RUN_ID = $runId;
@@ -58,11 +105,75 @@ object YoutubeAutoQuality {
             var requestedQuality = null;
             var qualityAppliedAt = 0;
             var seekNudged = false;
+            var lastLiveSyncAt = 0;
+            var liveSyncAttempts = 0;
             var domTried = false;
             var confirmCount = 0;
             var firstConfirmPlayTime = -1;
             var initialVideoHeight = 0;
             var done = false;
+
+            function isLiveStream(player) {
+                try {
+                    if (player && typeof player.getVideoData === 'function') {
+                        var vd = player.getVideoData();
+                        if (vd && vd.isLive) return true;
+                    }
+                    if (player && typeof player.isLive === 'function' && player.isLive()) return true;
+                    if (window.location && window.location.pathname && window.location.pathname.indexOf('/live') !== -1) return true;
+                    var liveBadge = document.querySelector(
+                        '.ytp-live-badge, .ytp-live, ytm-badge-supported-renderer[data-style="BADGE_STYLE_TYPE_LIVE_NOW"], [data-is-live="true"], .ytp-time-display.ytp-live'
+                    );
+                    if (liveBadge) {
+                        var cs = window.getComputedStyle(liveBadge);
+                        if (cs && cs.display !== 'none' && cs.visibility !== 'hidden') return true;
+                    }
+                } catch (e) {}
+                return false;
+            }
+
+            function isNearLiveEdge(player, video) {
+                try {
+                    var liveBadge = document.querySelector('.ytp-live-badge');
+                    if (liveBadge && liveBadge.classList.contains('ytp-live-badge-is-livehead')) {
+                        return true;
+                    }
+                    if (player && typeof player.getDuration === 'function' && typeof player.getCurrentTime === 'function') {
+                        var dur = player.getDuration();
+                        var cur = player.getCurrentTime();
+                        if (isFinite(dur) && dur > 20 && (dur - cur) > 15) {
+                            return false;
+                        }
+                    } else if (video && video.seekable && video.seekable.length > 0) {
+                        var end = video.seekable.end(video.seekable.length - 1);
+                        if (isFinite(end) && end > 20 && (end - video.currentTime) > 15) {
+                            return false;
+                        }
+                    }
+                } catch (e) {}
+                return true;
+            }
+
+            function jumpToLiveEdge(player, video) {
+                try {
+                    var liveBadge = document.querySelector('.ytp-live-badge');
+                    if (liveBadge && !liveBadge.classList.contains('ytp-live-badge-is-livehead') && !liveBadge.disabled) {
+                        liveBadge.click();
+                    }
+                    if (player && typeof player.getDuration === 'function' && typeof player.seekTo === 'function') {
+                        var dur = player.getDuration();
+                        var cur = (typeof player.getCurrentTime === 'function') ? player.getCurrentTime() : 0;
+                        if (isFinite(dur) && dur > 15 && (dur - cur) > 8) {
+                            player.seekTo(dur, true);
+                        }
+                    } else if (video && video.seekable && video.seekable.length > 0) {
+                        var end = video.seekable.end(video.seekable.length - 1);
+                        if (isFinite(end) && (end - video.currentTime) > 8) {
+                            video.currentTime = Math.max(0, end - 0.5);
+                        }
+                    }
+                } catch (e) {}
+            }
 
             function notifyProgress(stage, label) {
                 try {
@@ -219,6 +330,14 @@ object YoutubeAutoQuality {
                         player.setPlaybackQuality(q);
                     }
                 } catch (e) {}
+                if (isLiveStream(player)) {
+                    if (!isNearLiveEdge(player, video) && (Date.now() - lastLiveSyncAt) > 1000) {
+                        lastLiveSyncAt = Date.now();
+                        liveSyncAttempts++;
+                        jumpToLiveEdge(player, video);
+                    }
+                    return;
+                }
                 if (!seekNudged && !video.paused && video.readyState >= 2 && video.currentTime > 0.25) {
                     seekNudged = true;
                     try {
@@ -269,6 +388,15 @@ object YoutubeAutoQuality {
 
                 ensureVideoPlaying(player, video, elapsed);
 
+                var live = isLiveStream(player);
+                if (live && !video.paused && video.readyState >= 2 && !isNearLiveEdge(player, video) &&
+                    (Date.now() - lastLiveSyncAt) > 1200 && liveSyncAttempts < 6) {
+                    lastLiveSyncAt = Date.now();
+                    liveSyncAttempts++;
+                    notifyProgress('loading', 'الانتقال إلى التوقيت المباشر الحالي للبث...');
+                    jumpToLiveEdge(player, video);
+                }
+
                 var vr = video.getBoundingClientRect();
                 var videoVisible = vr.width >= 80 && vr.height >= 45 && !player.classList.contains('unstarted-mode');
 
@@ -304,7 +432,8 @@ object YoutubeAutoQuality {
                     var cappedHighResMatch = (sinceApplied > 6000 && minTargetH > 1080 && vh >= 1080 && curRank >= 6);
                     var qualityMatches = strictPixelMatch || cappedHighResMatch;
 
-                    var frameReady = videoVisible && video.readyState >= 3 && !video.seeking && !video.paused && !video.ended && vw > 0 && vh > 0 && video.currentTime > 0.3;
+                    var liveReady = !live || isNearLiveEdge(player, video) || liveSyncAttempts >= 5;
+                    var frameReady = videoVisible && liveReady && video.readyState >= 3 && !video.seeking && !video.paused && !video.ended && vw > 0 && vh > 0 && video.currentTime > 0.3;
 
                     if (qualityMatches && frameReady) {
                         if (confirmCount === 0) {
@@ -330,7 +459,7 @@ object YoutubeAutoQuality {
                         confirmCount = 0;
                         firstConfirmPlayTime = -1;
                         firstConfirmDecodedFrames = 0;
-                        if (sinceApplied > 2000 && !seekNudged) {
+                        if (sinceApplied > 2000 && !seekNudged && !live) {
                             applyQualityAndNudge(player, video, requestedQuality);
                         }
                         if (sinceApplied > 4500 && !domTried) {

@@ -4,6 +4,8 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -29,7 +31,78 @@ object ScreenshotSaver {
         val ts: Long
     )
 
-    fun save(context: Context, bitmap: Bitmap, customLabel: String? = null): String? {
+    data class SaveResult(
+        val name: String,
+        val uri: String,
+        val width: Int,
+        val height: Int,
+        val sizeBytes: Long
+    )
+
+    data class BitmapCheckResult(
+        val ok: Boolean,
+        val reason: String = ""
+    )
+
+    fun verifyBitmapIntegrity(bitmap: Bitmap?, requireLandscape: Boolean): BitmapCheckResult {
+        if (bitmap == null || bitmap.isRecycled) {
+            return BitmapCheckResult(false, "الصورة غير متوفرة")
+        }
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 200 || h < 200) {
+            return BitmapCheckResult(false, "أبعاد الصورة غير صالحة (${w}×${h})")
+        }
+        if (requireLandscape && w <= h) {
+            return BitmapCheckResult(false, "الصورة ليست بالوضع العريض المطلوب (${w}×${h})")
+        }
+
+        // فحص عينة شبكية 10×10 للتأكد أن الشاشة ليست فارغة أو سوداء بالكامل
+        val gridCols = 10
+        val gridRows = 10
+        var minLum = 255
+        var maxLum = 0
+        var nonDarkCount = 0
+        val startX = (w * 0.12f).toInt().coerceIn(0, w - 1)
+        val endX = (w * 0.88f).toInt().coerceIn(startX + 1, w)
+        val startY = (h * 0.12f).toInt().coerceIn(0, h - 1)
+        val endY = (h * 0.88f).toInt().coerceIn(startY + 1, h)
+        val stepX = ((endX - startX) / gridCols).coerceAtLeast(1)
+        val stepY = ((endY - startY) / gridRows).coerceAtLeast(1)
+
+        var x = startX
+        while (x < endX) {
+            var y = startY
+            while (y < endY) {
+                val px = bitmap.getPixel(x, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                val lum = (r * 30 + g * 59 + b * 11) / 100
+                if (lum < minLum) minLum = lum
+                if (lum > maxLum) maxLum = lum
+                if (lum > 14) nonDarkCount++
+                y += stepY
+            }
+            x += stepX
+        }
+
+        if (nonDarkCount < 4 || (maxLum - minLum) < 8) {
+            return BitmapCheckResult(false, "اللقطة فارغة أو داكنة بدون محتوى فيديو ظاهر")
+        }
+
+        return BitmapCheckResult(true)
+    }
+
+    fun saveAndVerify(
+        context: Context,
+        bitmap: Bitmap,
+        customLabel: String? = null,
+        requireLandscape: Boolean = false
+    ): SaveResult? {
+        val check = verifyBitmapIntegrity(bitmap, requireLandscape)
+        if (!check.ok) return null
+
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val safeLabel = sanitizeLabel(customLabel)
         val fileName = if (safeLabel.isNotEmpty()) {
@@ -38,12 +111,31 @@ object ScreenshotSaver {
             "YTMacro_$stamp.png"
         }
 
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val savedUri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             saveWithMediaStore(context, bitmap, fileName)
                 ?: saveWithMediaStoreFallback(context, bitmap, fileName)
         } else {
             saveLegacy(context, bitmap, fileName)
+        } ?: return null
+
+        val verifiedBytes = verifySavedImageOnStorage(context, savedUri, bitmap.width, bitmap.height)
+        if (verifiedBytes <= 0L) {
+            deleteBrokenUri(context, savedUri)
+            return null
         }
+
+        recordShot(context, fileName, savedUri)
+        return SaveResult(
+            name = fileName,
+            uri = savedUri.toString(),
+            width = bitmap.width,
+            height = bitmap.height,
+            sizeBytes = verifiedBytes
+        )
+    }
+
+    fun save(context: Context, bitmap: Bitmap, customLabel: String? = null): String? {
+        return saveAndVerify(context, bitmap, customLabel, requireLandscape = false)?.name
     }
 
     fun getCapturedShots(context: Context): List<SavedShot> {
@@ -185,7 +277,55 @@ object ScreenshotSaver {
         }
     }
 
-    private fun saveWithMediaStore(context: Context, bitmap: Bitmap, fileName: String): String? {
+    private fun verifySavedImageOnStorage(
+        context: Context,
+        uri: Uri,
+        expectedW: Int,
+        expectedH: Int
+    ): Long {
+        return try {
+            val sizeBytes: Long = if (uri.scheme == "file") {
+                val f = uri.path?.let { File(it) }
+                if (f != null && f.exists() && f.isFile) f.length() else 0L
+            } else {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    val len = afd.length
+                    if (len > 0L) len
+                    else context.contentResolver.openInputStream(uri)?.use { it.readBytes().size.toLong() } ?: 0L
+                } ?: 0L
+            }
+            if (sizeBytes < 1024L) return 0L
+
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (uri.scheme == "file") {
+                BitmapFactory.decodeFile(uri.path, opts)
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+            }
+            if (opts.outWidth == expectedW && opts.outHeight == expectedH && opts.outWidth > 0 && opts.outHeight > 0) {
+                sizeBytes
+            } else {
+                0L
+            }
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun deleteBrokenUri(context: Context, uri: Uri) {
+        try {
+            if (uri.scheme == "file") {
+                uri.path?.let { File(it).delete() }
+            } else {
+                context.contentResolver.delete(uri, null, null)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun saveWithMediaStore(context: Context, bitmap: Bitmap, fileName: String): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val resolver = context.contentResolver
         val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -210,8 +350,7 @@ object ScreenshotSaver {
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             resolver.notifyChange(uri, null)
-            recordShot(context, fileName, uri)
-            fileName
+            uri
         } catch (_: Exception) {
             try {
                 resolver.delete(uri, null, null)
@@ -221,7 +360,7 @@ object ScreenshotSaver {
         }
     }
 
-    private fun saveWithMediaStoreFallback(context: Context, bitmap: Bitmap, fileName: String): String? {
+    private fun saveWithMediaStoreFallback(context: Context, bitmap: Bitmap, fileName: String): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val resolver = context.contentResolver
         val values = buildMediaValues(fileName, bitmap, Environment.DIRECTORY_PICTURES)
@@ -243,8 +382,7 @@ object ScreenshotSaver {
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             resolver.notifyChange(uri, null)
-            recordShot(context, fileName, uri)
-            fileName
+            uri
         } catch (_: Exception) {
             try {
                 resolver.delete(uri, null, null)
@@ -255,7 +393,7 @@ object ScreenshotSaver {
     }
 
     @Suppress("DEPRECATION")
-    private fun saveLegacy(context: Context, bitmap: Bitmap, fileName: String): String? {
+    private fun saveLegacy(context: Context, bitmap: Bitmap, fileName: String): Uri? {
         return try {
             val publicPictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
             val dir = File(publicPictures, "Screenshots")
@@ -278,8 +416,7 @@ object ScreenshotSaver {
                 arrayOf("image/png"),
                 null
             )
-            recordShot(context, file.name, Uri.fromFile(file))
-            file.name
+            Uri.fromFile(file)
         } catch (_: Exception) {
             null
         }

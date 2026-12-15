@@ -113,6 +113,14 @@ function extractYoutubeId(input: string): string | null {
   return null;
 }
 
+export interface ScreenshotMeta {
+  width: number;
+  height: number;
+  isLandscape: boolean;
+  verified: boolean;
+  reason?: string;
+}
+
 interface YouTubeStageProps {
   recording: boolean;
   playing: boolean;
@@ -134,7 +142,7 @@ interface YouTubeStageProps {
   onRecordStroke: (stroke: Stroke) => void;
   onStopRecord: () => void;
   onStopPlay: () => void;
-  onTakeScreenshot: (dataUrl: string) => void;
+  onTakeScreenshot: (dataUrl: string, meta?: ScreenshotMeta) => void;
   onToast: (msg: string) => void;
 }
 
@@ -318,6 +326,74 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
       }
     }
   }, [autoModeRunning, autoQualityLabel, isLandscapeExpanded]);
+
+  // Keep live streams synced to the current live edge (never restart from 00:00)
+  const liveSyncedYtKeyRef = useRef<string>('');
+  useEffect(() => {
+    const curKey = `${activeYtId}:${isLandscapeExpanded ? 'wide' : 'mini'}`;
+    liveSyncedYtKeyRef.current = '';
+
+    const sendListening = () => {
+      const targets = [iframeRef.current?.contentWindow, wideIframeRef.current?.contentWindow];
+      for (const win of targets) {
+        if (!win) continue;
+        try {
+          win.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*');
+        } catch {
+          // Ignore cross-origin postMessage restrictions
+        }
+      }
+    };
+
+    const timer = window.setInterval(sendListening, 800);
+    const stopTimer = window.setTimeout(() => window.clearInterval(timer), 8000);
+
+    const onMessage = (event: MessageEvent) => {
+      if (
+        typeof event.origin !== 'string' ||
+        (!event.origin.includes('youtube.com') && !event.origin.includes('youtube-nocookie.com'))
+      ) {
+        return;
+      }
+      try {
+        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (!data || data.event !== 'infoDelivery' || !data.info) return;
+        const info = data.info as {
+          duration?: number;
+          currentTime?: number;
+          videoData?: { isLive?: boolean };
+        };
+        const isLive = Boolean(info.videoData?.isLive) || Boolean(externalVideoUrl?.includes('/live'));
+        if (!isLive) return;
+        if (
+          typeof info.duration === 'number' &&
+          info.duration > 0 &&
+          typeof info.currentTime === 'number' &&
+          info.duration - info.currentTime > 12 &&
+          liveSyncedYtKeyRef.current !== curKey
+        ) {
+          liveSyncedYtKeyRef.current = curKey;
+          const targets = [iframeRef.current?.contentWindow, wideIframeRef.current?.contentWindow];
+          for (const win of targets) {
+            if (!win) continue;
+            win.postMessage(
+              JSON.stringify({ event: 'command', func: 'seekTo', args: [info.duration, true] }),
+              '*'
+            );
+          }
+        }
+      } catch {
+        // Ignore non-JSON postMessage frames
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(stopTimer);
+      window.removeEventListener('message', onMessage);
+    };
+  }, [activeYtId, isLandscapeExpanded, externalVideoUrl]);
 
   // Trigger screenshot programmatically during macro playback
   const lastShotSignalRef = useRef<number>(shotTriggerSignal ?? 0);
@@ -681,8 +757,50 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
       }
     }
 
+    const ctx = canvas.getContext('2d');
+    let verified = Boolean(ctx) && canvas.width >= 200 && canvas.height >= 200;
+    let reason: string | undefined;
+
+    if ((autoLandscapeExpanded || isLandscapeExpanded) && canvas.width <= canvas.height) {
+      verified = false;
+      reason = 'اللقطة ليست بالوضع العريض المطلوب';
+    }
+
+    if (verified && ctx) {
+      try {
+        const sampleW = Math.min(canvas.width, 64);
+        const sampleH = Math.min(canvas.height, 64);
+        const data = ctx.getImageData(
+          Math.floor((canvas.width - sampleW) / 2),
+          Math.floor((canvas.height - sampleH) / 2),
+          sampleW,
+          sampleH
+        ).data;
+        let minLum = 255;
+        let maxLum = 0;
+        let nonDark = 0;
+        for (let i = 0; i < data.length; i += 16) {
+          const lum = (data[i] * 30 + data[i + 1] * 59 + data[i + 2] * 11) / 100;
+          if (lum < minLum) minLum = lum;
+          if (lum > maxLum) maxLum = lum;
+          if (lum > 14) nonDark++;
+        }
+        if (nonDark < 4 || maxLum - minLum < 8) {
+          verified = false;
+          reason = 'اللقطة فارغة أو بدون تباين بصري';
+        }
+      } catch {
+        // Ignore SecurityError if tainted canvas, fallback to dataUrl check
+      }
+    }
+
     const dataUrl = canvas.toDataURL('image/png');
-    if (downloadFile) {
+    if (verified && (!dataUrl.startsWith('data:image/png') || dataUrl.length < 1000)) {
+      verified = false;
+      reason = 'تعذّر توليد ملف الصورة بشكل سليم';
+    }
+
+    if (verified && downloadFile) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       const safeName = (externalVideoTitle?.trim() || '')
         .replace(/[\\/:*?"<>|]+/g, '_')
@@ -697,8 +815,18 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
 
     setOverlaysHiddenForShot(true);
     setFlashActive(true);
-    onTakeScreenshot(dataUrl);
-    onToast('تم التقاط وحفظ الصورة 📷 ✅');
+    onTakeScreenshot(dataUrl, {
+      width: canvas.width,
+      height: canvas.height,
+      isLandscape: canvas.width > canvas.height,
+      verified,
+      reason,
+    });
+    if (verified && !autoModeRunning) {
+      onToast('تم التحقق والتقاط وحفظ الصورة 📷 ✅');
+    } else if (!verified) {
+      onToast(reason || 'فشل التحقق من صحة اللقطة ❌');
+    }
     window.setTimeout(() => setFlashActive(false), 180);
     window.setTimeout(() => setOverlaysHiddenForShot(false), 450);
   };

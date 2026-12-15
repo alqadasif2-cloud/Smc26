@@ -451,8 +451,8 @@ class MacroService : AccessibilityService() {
             val fallback = onFallbackInAppShot
             if (fallback != null) {
                 fallback.invoke { savedOk ->
+                    restoreShotOverlays()
                     if (savedOk) {
-                        restoreShotOverlays()
                         finishShotFlow()
                     } else {
                         fallbackGlobalShot(finishShotFlow)
@@ -484,12 +484,18 @@ class MacroService : AccessibilityService() {
 
                                 if (copyBitmap != null) {
                                     restoreShotOverlays()
+                                    val check = ScreenshotSaver.verifyBitmapIntegrity(copyBitmap, requireLandscape = false)
+                                    if (!check.ok) {
+                                        copyBitmap.recycle()
+                                        tryFallbackShot()
+                                        return
+                                    }
                                     ioExecutor.execute {
-                                        val saved = ScreenshotSaver.save(this@MacroService, copyBitmap, shotLabel)
+                                        val saved = ScreenshotSaver.saveAndVerify(this@MacroService, copyBitmap, shotLabel, requireLandscape = false)
                                         copyBitmap.recycle()
                                         handler.post {
                                             if (saved != null) {
-                                                toast("تم التقاط وحفظ الصورة في المعرض: $saved ✅")
+                                                toast("تم التحقق وحفظ الصورة في المعرض: ${saved.name} ✅")
                                                 finishShotFlow()
                                             } else {
                                                 tryFallbackShot()
@@ -516,8 +522,9 @@ class MacroService : AccessibilityService() {
     }
 
     private fun fallbackGlobalShot(onAfter: (() -> Unit)? = null) {
+        var ok = false
         if (Build.VERSION.SDK_INT >= 28) {
-            val ok = performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            ok = performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
             if (ok) {
                 toast("تم التقاط لقطة الشاشة وحفظها ✅")
             } else {
@@ -528,7 +535,7 @@ class MacroService : AccessibilityService() {
         }
         handler.postDelayed({
             restoreShotOverlays()
-            onAfter?.invoke()
+            if (ok) onAfter?.invoke()
         }, 800)
     }
 }

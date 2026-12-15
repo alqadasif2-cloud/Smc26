@@ -115,17 +115,18 @@ class YtMacroActivity : AppCompatActivity() {
             if (granted) {
                 if (cb != null) {
                     ioExecutor.execute {
-                        val savedName = ScreenshotSaver.save(this, bmp, legacyTitle)
+                        val saved = ScreenshotSaver.saveAndVerify(this, bmp, legacyTitle, requireLandscape = false)
                         bmp.recycle()
                         mainHandler.post {
-                            if (savedName != null) {
+                            if (saved != null) {
                                 Toast.makeText(
                                     this,
-                                    "تم التقاط وحفظ الصورة في المعرض: $savedName ✅",
+                                    "تم التحقق وحفظ الصورة في المعرض: ${saved.name} (${saved.width}×${saved.height}) ✅",
                                     Toast.LENGTH_LONG
                                 ).show()
                                 cb(true)
                             } else {
+                                Toast.makeText(this, "فشل التحقق من حفظ الصورة", Toast.LENGTH_SHORT).show()
                                 cb(false)
                             }
                         }
@@ -585,6 +586,12 @@ class YtMacroActivity : AppCompatActivity() {
                             view.evaluateJavascript(YoutubeAutoQuality.buildScript(runId), null)
                         }
                     }, 700L)
+                } else if (isYt) {
+                    view?.postDelayed({
+                        if (!autoModeRunning) {
+                            view.evaluateJavascript(YoutubeAutoQuality.LIVE_EDGE_SYNC_SCRIPT, null)
+                        }
+                    }, 900L)
                 }
             }
 
@@ -601,6 +608,12 @@ class YtMacroActivity : AppCompatActivity() {
                             view.evaluateJavascript(YoutubeAutoQuality.buildScript(runId), null)
                         }
                     }, 700L)
+                } else if (isYt) {
+                    view?.postDelayed({
+                        if (!autoModeRunning) {
+                            view.evaluateJavascript(YoutubeAutoQuality.LIVE_EDGE_SYNC_SCRIPT, null)
+                        }
+                    }, 900L)
                 }
             }
 
@@ -1025,24 +1038,36 @@ class YtMacroActivity : AppCompatActivity() {
 
     private fun saveBitmapToGallery(bmp: Bitmap, onDone: (() -> Unit)? = null) {
         val currentTitle = activeLinkTitle()
+        val requireLandscape = isAutoLandscape || isManualLandscape
+        val check = ScreenshotSaver.verifyBitmapIntegrity(bmp, requireLandscape)
+        if (!check.ok) {
+            bmp.recycle()
+            Toast.makeText(this, "تعذّر اعتماد اللقطة: ${check.reason} — لم يتم الانتقال للتالي", Toast.LENGTH_LONG).show()
+            onDone?.invoke()
+            return
+        }
         ioExecutor.execute {
-            val savedName = ScreenshotSaver.save(this, bmp, currentTitle)
+            val saved = ScreenshotSaver.saveAndVerify(this, bmp, currentTitle, requireLandscape)
             bmp.recycle()
             mainHandler.post {
-                if (savedName != null) {
+                if (saved != null) {
                     val nextUrl = advanceLinkQueueAfterShot()
                     if (nextUrl != null) {
                         val nextTitle = linkQueue.getOrNull(linkQueueIndex)?.title ?: "رابط ${linkQueueIndex + 1}"
                         Toast.makeText(
                             this,
-                            "تم حفظ اللقطة والانتقال إلى: $nextTitle (${linkQueueIndex + 1}/${linkQueue.size}) ⏭️",
+                            "تم التحقق وحفظ اللقطة (${saved.width}×${saved.height}) والانتقال إلى: $nextTitle (${linkQueueIndex + 1}/${linkQueue.size}) ✅",
                             Toast.LENGTH_SHORT
                         ).show()
                     } else {
-                        Toast.makeText(this, "تم التقاط وحفظ الصورة في المعرض: $savedName ✅", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this,
+                            "تم التقاط وحفظ الصورة والتحقق منها: ${saved.name} ✅",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 } else {
-                    Toast.makeText(this, "تعذّر حفظ الصورة في المعرض", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "فشل التحقق من حفظ الصورة في المعرض — لم يتم الانتقال للتالي", Toast.LENGTH_LONG).show()
                 }
                 onDone?.invoke()
             }
@@ -1364,10 +1389,19 @@ class YtMacroActivity : AppCompatActivity() {
         } else {
             "https://$trimmed"
         }
-        return withScheme
+        val normalized = withScheme
             .replace("https://www.youtube.com", YOUTUBE_HOME_URL)
             .replace("http://www.youtube.com", YOUTUBE_HOME_URL)
             .replace("http://m.youtube.com", YOUTUBE_HOME_URL)
+        return if (normalized.contains("/live/")) {
+            normalized.replace(Regex("([?&])(t|start)=[^&]*(&?)")) { mr ->
+                if (mr.groupValues[1] == "?" && mr.groupValues[3] == "&") "?"
+                else if (mr.groupValues[1] == "&" && mr.groupValues[3] == "&") "&"
+                else ""
+            }.trimEnd('?', '&')
+        } else {
+            normalized
+        }
     }
 
     private fun updateQueueBadge() {
@@ -1443,17 +1477,18 @@ class YtMacroActivity : AppCompatActivity() {
                             storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                         } else {
                             ioExecutor.execute {
-                                val savedName = ScreenshotSaver.save(this, bmp, shotLabel)
+                                val saved = ScreenshotSaver.saveAndVerify(this, bmp, shotLabel, requireLandscape = false)
                                 bmp.recycle()
                                 mainHandler.post {
-                                    if (savedName != null) {
+                                    if (saved != null) {
                                         Toast.makeText(
                                             this,
-                                            "تم التقاط وحفظ الصورة في المعرض: $savedName ✅",
+                                            "تم التحقق وحفظ الصورة في المعرض: ${saved.name} ✅",
                                             Toast.LENGTH_LONG
                                         ).show()
                                         onDone(true)
                                     } else {
+                                        Toast.makeText(this, "فشل التحقق من حفظ الصورة", Toast.LENGTH_SHORT).show()
                                         onDone(false)
                                     }
                                 }
@@ -1714,6 +1749,7 @@ class YtMacroActivity : AppCompatActivity() {
                         if (pb && typeof pb.click === 'function') pb.click();
                         return 'paused';
                     }
+                    if (window.innerWidth <= window.innerHeight) return 'not_wide';
                     var r = v.getBoundingClientRect();
                     if (v.seeking || v.readyState < 3 || v.videoWidth <= 0 || v.videoHeight <= 0) return 'buffering';
                     if (r.width < window.innerWidth * 0.5 || r.height < window.innerHeight * 0.4) return 'not_wide';
@@ -1738,7 +1774,7 @@ class YtMacroActivity : AppCompatActivity() {
                 val nextStreak = if (timeMoved && framesMoved) okStreak + 1 else 1
 
                 if (nextStreak >= 2) {
-                    performVerifiedWidescreenCapture(stepRunId, verifiedOk, qualityLabel)
+                    performVerifiedWidescreenCapture(stepRunId, verifiedOk, qualityLabel, captureAttempt = 0)
                     return@evaluateJavascript
                 }
 
@@ -1761,25 +1797,45 @@ class YtMacroActivity : AppCompatActivity() {
                 return@evaluateJavascript
             }
 
-            // انتهت مهلة انتظار ظهور الفيديو الحي في الوضع العريض
+            // انتهت مهلة التحقق من ظهور الفيديو بالوضع العريض الصحيح — لا ننتقل بدون لقطة مؤكدة
+            val itemTitle = autoQueue.getOrNull(autoIndex)?.title ?: "رابط ${autoIndex + 1}"
             Toast.makeText(
                 this,
-                "لم يظهر الفيديو بشكل مكتمل للرابط ${autoIndex + 1}/${autoQueue.size} — تم تجاوز الالتقاط الفارغ",
-                Toast.LENGTH_SHORT
+                "لم يكتمل وضع العرض الصحيح لـ \"$itemTitle\" — أعد المحاولة قبل الانتقال للتالي",
+                Toast.LENGTH_LONG
             ).show()
-            exitAutoWidescreen()
-            advanceAutoQueue()
+            stopAutoMode(completed = false)
         }
     }
 
     private fun performVerifiedWidescreenCapture(
         stepRunId: Int,
         verifiedOk: Boolean,
-        qualityLabel: String
+        qualityLabel: String,
+        captureAttempt: Int = 0
     ) {
         if (!autoModeRunning || autoRunId != stepRunId) return
 
         val itemTitle = autoQueue.getOrNull(autoIndex)?.title ?: "رابط ${autoIndex + 1}"
+        if (!isAutoLandscape || fullscreenContainer.visibility != View.VISIBLE) {
+            if (captureAttempt < 3) {
+                enterAutoWidescreen()
+                mainHandler.postDelayed({
+                    waitForWidescreenFrameAndCapture(
+                        stepRunId, verifiedOk, qualityLabel,
+                        attempt = 0, lastTimeMs = -1L, lastDecoded = -1L, okStreak = 0
+                    )
+                }, 700L)
+            } else {
+                Toast.makeText(this, "تعذّر تأكيد الوضع العريض لـ \"$itemTitle\"", Toast.LENGTH_LONG).show()
+                stopAutoMode(completed = false)
+            }
+            return
+        }
+
+        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • جاري التصوير والتحقق من الحفظ..."
+        queueBadge.visibility = View.VISIBLE
+
         val wasInAppVisible = inAppShotBtn?.visibility == View.VISIBLE
         if (wasInAppVisible) inAppShotBtn?.visibility = View.INVISIBLE
         MacroService.instance?.setShotOverlayVisible(false)
@@ -1795,29 +1851,58 @@ class YtMacroActivity : AppCompatActivity() {
                 if (wasInAppVisible) inAppShotBtn?.visibility = View.VISIBLE
                 MacroService.instance?.setShotOverlayVisible(true)
 
-                if (bmp != null) {
-                    ioExecutor.execute {
-                        val savedName = ScreenshotSaver.save(this, bmp, itemTitle)
-                        bmp.recycle()
-                        mainHandler.post {
-                            if (!autoModeRunning || autoRunId != stepRunId) return@post
-                            val msg = if (savedName != null) {
-                                if (verifiedOk) {
-                                    "تم تأكيد الدقة ($qualityLabel) وحفظ لقطة \"$itemTitle\" (${autoIndex + 1}/${autoQueue.size}) ✅"
-                                } else {
-                                    "تم حفظ لقطة \"$itemTitle\" (${autoIndex + 1}/${autoQueue.size}) ($qualityLabel)"
-                                }
+                val check = ScreenshotSaver.verifyBitmapIntegrity(bmp, requireLandscape = true)
+                if (bmp == null || !check.ok) {
+                    bmp?.recycle()
+                    if (captureAttempt < 3) {
+                        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • ${check.reason} — إعادة المحاولة (${captureAttempt + 1}/3)..."
+                        mainHandler.postDelayed({
+                            performVerifiedWidescreenCapture(stepRunId, verifiedOk, qualityLabel, captureAttempt + 1)
+                        }, 550L)
+                    } else {
+                        Toast.makeText(
+                            this,
+                            "فشل التحقق من صحة لقطة \"$itemTitle\": ${check.reason} — تم الإيقاف قبل الانتقال",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        stopAutoMode(completed = false)
+                    }
+                    return@captureWindowBitmap
+                }
+
+                ioExecutor.execute {
+                    val saved = ScreenshotSaver.saveAndVerify(this, bmp, itemTitle, requireLandscape = true)
+                    bmp.recycle()
+                    mainHandler.post {
+                        if (!autoModeRunning || autoRunId != stepRunId) return@post
+                        if (saved != null) {
+                            val sizeKb = (saved.sizeBytes / 1024L).coerceAtLeast(1L)
+                            queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • تم التحقق والحفظ (${saved.width}×${saved.height} • ${sizeKb}KB) ✅"
+                            val msg = if (verifiedOk) {
+                                "تم تأكيد الوضع الصحيح ($qualityLabel • ${saved.width}×${saved.height}) وحفظ لقطة \"$itemTitle\" (${autoIndex + 1}/${autoQueue.size}) ✅"
                             } else {
-                                "تعذّر حفظ لقطة \"$itemTitle\" (${autoIndex + 1}/${autoQueue.size})"
+                                "تم التحقق وحفظ لقطة \"$itemTitle\" (${saved.width}×${saved.height}) (${autoIndex + 1}/${autoQueue.size}) ✅"
                             }
                             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                            exitAutoWidescreen()
-                            advanceAutoQueue()
+                            mainHandler.postDelayed({
+                                if (!autoModeRunning || autoRunId != stepRunId) return@postDelayed
+                                exitAutoWidescreen()
+                                advanceAutoQueue()
+                            }, 450L)
+                        } else if (captureAttempt < 3) {
+                            queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • إعادة محاولة التحقق من الحفظ (${captureAttempt + 1}/3)..."
+                            mainHandler.postDelayed({
+                                performVerifiedWidescreenCapture(stepRunId, verifiedOk, qualityLabel, captureAttempt + 1)
+                            }, 550L)
+                        } else {
+                            Toast.makeText(
+                                this,
+                                "تعذّر التأكد من حفظ لقطة \"$itemTitle\" في الجهاز — تم الإيقاف قبل الانتقال للتالي",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            stopAutoMode(completed = false)
                         }
                     }
-                } else {
-                    exitAutoWidescreen()
-                    if (autoModeRunning && autoRunId == stepRunId) advanceAutoQueue()
                 }
             }
         }, 250L)
