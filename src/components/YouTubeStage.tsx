@@ -134,6 +134,7 @@ interface YouTubeStageProps {
   autoStatusText?: string | null;
   autoQualityLabel?: string | null;
   autoLandscapeExpanded?: boolean;
+  autoPausedForShot?: boolean;
   onStopAutoMode?: () => void;
   shotTriggerSignal?: number;
   activeCursor: ActiveCursor | null;
@@ -159,6 +160,7 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
   autoStatusText,
   autoQualityLabel,
   autoLandscapeExpanded = false,
+  autoPausedForShot = false,
   onStopAutoMode,
   shotTriggerSignal,
   activeCursor,
@@ -311,7 +313,7 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
 
   // Send YouTube IFrame API commands when Auto Mode requests highest quality
   useEffect(() => {
-    if (!autoModeRunning || !autoQualityLabel || autoQualityLabel === 'تلقائي') return;
+    if (!autoModeRunning || !autoQualityLabel || autoQualityLabel === 'تلقائي' || autoPausedForShot) return;
     const targets = [iframeRef.current?.contentWindow, wideIframeRef.current?.contentWindow];
     for (const win of targets) {
       if (!win) continue;
@@ -325,7 +327,27 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
         // Ignore cross-origin frame postMessage issues
       }
     }
-  }, [autoModeRunning, autoQualityLabel, isLandscapeExpanded]);
+  }, [autoModeRunning, autoQualityLabel, isLandscapeExpanded, autoPausedForShot]);
+
+  // Pause stream/video playback before screenshot capture when Auto Mode requests pause
+  useEffect(() => {
+    if (!autoModeRunning) return;
+    if (autoPausedForShot) {
+      setIsVideoPlaying(false);
+      setActionLog('تم إيقاف تشغيل البث مؤقتًا قبل التصوير ⏸');
+      const targets = [iframeRef.current?.contentWindow, wideIframeRef.current?.contentWindow];
+      for (const win of targets) {
+        if (!win) continue;
+        try {
+          win.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+        } catch {
+          // Ignore cross-origin frame postMessage issues
+        }
+      }
+    } else {
+      setIsVideoPlaying(true);
+    }
+  }, [autoModeRunning, autoPausedForShot, isLandscapeExpanded]);
 
   // Keep live streams synced to the current live edge (never restart from 00:00)
   const liveSyncedYtKeyRef = useRef<string>('');

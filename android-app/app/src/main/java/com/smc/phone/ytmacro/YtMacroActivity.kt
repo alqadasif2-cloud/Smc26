@@ -1833,23 +1833,48 @@ class YtMacroActivity : AppCompatActivity() {
             return
         }
 
-        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • جاري التصوير والتحقق من الحفظ..."
+        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • إيقاف تشغيل البث ⏸ ثم التصوير..."
         queueBadge.visibility = View.VISIBLE
 
         val wasInAppVisible = inAppShotBtn?.visibility == View.VISIBLE
         if (wasInAppVisible) inAppShotBtn?.visibility = View.INVISIBLE
         MacroService.instance?.setShotOverlayVisible(false)
 
-        mainHandler.postDelayed({
+        val pauseBeforeShotJs = """
+            (function() {
+                try {
+                    var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                    var v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                    if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
+                    if (v && !v.paused && typeof v.pause === 'function') v.pause();
+                    var overlays = document.querySelectorAll('.ytp-pause-overlay, .ytp-bezel, .ytp-chrome-bottom, .ytp-gradient-bottom');
+                    for (var i = 0; i < overlays.length; i++) {
+                        overlays[i].style.opacity = '0';
+                    }
+                    return (v && v.paused) ? 'paused' : 'pause_requested';
+                } catch (e) {
+                    return 'err';
+                }
+            })();
+        """.trimIndent()
+
+        youtubeWebView.evaluateJavascript(pauseBeforeShotJs) {
             if (!autoModeRunning || autoRunId != stepRunId) {
                 if (wasInAppVisible) inAppShotBtn?.visibility = View.VISIBLE
                 MacroService.instance?.setShotOverlayVisible(true)
-                return@postDelayed
+                return@evaluateJavascript
             }
 
-            captureWindowBitmap { bmp ->
-                if (wasInAppVisible) inAppShotBtn?.visibility = View.VISIBLE
-                MacroService.instance?.setShotOverlayVisible(true)
+            mainHandler.postDelayed({
+                if (!autoModeRunning || autoRunId != stepRunId) {
+                    if (wasInAppVisible) inAppShotBtn?.visibility = View.VISIBLE
+                    MacroService.instance?.setShotOverlayVisible(true)
+                    return@postDelayed
+                }
+
+                captureWindowBitmap { bmp ->
+                    if (wasInAppVisible) inAppShotBtn?.visibility = View.VISIBLE
+                    MacroService.instance?.setShotOverlayVisible(true)
 
                 val check = ScreenshotSaver.verifyBitmapIntegrity(bmp, requireLandscape = true)
                 if (bmp == null || !check.ok) {
@@ -1906,6 +1931,7 @@ class YtMacroActivity : AppCompatActivity() {
                 }
             }
         }, 250L)
+        }
     }
 
     private fun advanceAutoQueue() {

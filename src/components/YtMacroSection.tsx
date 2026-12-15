@@ -82,6 +82,7 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
   const [autoStatusText, setAutoStatusText] = useState<string | null>(null);
   const [autoQualityLabel, setAutoQualityLabel] = useState<string | null>(null);
   const [autoLandscapeExpanded, setAutoLandscapeExpanded] = useState(false);
+  const [autoPausedForShot, setAutoPausedForShot] = useState(false);
   const autoRunningRef = useRef(false);
   const autoTimersRef = useRef<number[]>([]);
   const autoAdvanceGateRef = useRef<((res: { ok: boolean; reason?: string; meta?: ScreenshotMeta }) => void) | null>(null);
@@ -332,6 +333,7 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
     clearAutoTimers();
     setAutoModeRunning(false);
     setAutoLandscapeExpanded(false);
+    setAutoPausedForShot(false);
     setAutoStatusText(null);
     setAutoQualityLabel(null);
     if (completed) {
@@ -371,6 +373,7 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
       activeLinkIndexRef.current = idx;
       setActiveLinkIndex(idx);
       setAutoLandscapeExpanded(false);
+      setAutoPausedForShot(false);
       autoAdvanceGateRef.current = null;
       setActiveVideoUrl(linkItem.url);
       setActiveVideoTitle(linkTitle);
@@ -395,10 +398,17 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
         showToast(`تم تأكيد أعلى دقة لـ «${linkTitle}» ✅`);
       }, 3400);
 
+      const tPause = window.setTimeout(() => {
+        if (!autoRunningRef.current) return;
+        setAutoPausedForShot(true);
+        setAutoStatusText(`تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • تم إيقاف تشغيل البث ⏸ • الاستعداد للالتقاط...`);
+      }, 4200);
+
       let captureAttempt = 0;
       const requestVerifiedShot = () => {
         if (!autoRunningRef.current) return;
-        setAutoStatusText(`تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • التصوير والتحقق من الوضع العريض والحفظ 📷...`);
+        setAutoPausedForShot(true);
+        setAutoStatusText(`تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • التصوير بعد الإيقاف والتحقق من الحفظ 📷...`);
 
         const watchdogId = window.setTimeout(() => {
           if (!autoRunningRef.current) return;
@@ -426,6 +436,7 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
             showToast(`تم التحقق وحفظ لقطة «${linkTitle}» بوضعها الصحيح ✅`);
             const nextTimer = window.setTimeout(() => {
               if (!autoRunningRef.current) return;
+              setAutoPausedForShot(false);
               setAutoLandscapeExpanded(false);
               runStep(idx + 1);
             }, 650);
@@ -447,8 +458,8 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
         setShotTriggerSignal((n) => n + 1);
       };
 
-      const t4 = window.setTimeout(requestVerifiedShot, 4700);
-      autoTimersRef.current.push(t1, t2, t3, t4);
+      const t4 = window.setTimeout(requestVerifiedShot, 4800);
+      autoTimersRef.current.push(t1, t2, t3, tPause, t4);
     };
 
     runStep(0);
@@ -1040,6 +1051,7 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
             autoStatusText={autoStatusText}
             autoQualityLabel={autoQualityLabel}
             autoLandscapeExpanded={autoLandscapeExpanded}
+            autoPausedForShot={autoPausedForShot}
             onStopAutoMode={() => handleStopAutoMode(false)}
             shotTriggerSignal={shotTriggerSignal}
             activeCursor={activeCursor}
