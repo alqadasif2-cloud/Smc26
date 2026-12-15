@@ -10,6 +10,7 @@ import androidIconRaw from '../../android-app/app/src/main/res/drawable/ic_smc_l
 import androidThemesRaw from '../../android-app/app/src/main/res/values/themes.xml?raw';
 import androidStringsRaw from '../../android-app/app/src/main/res/values/strings.xml?raw';
 import androidAccessibilityRaw from '../../android-app/app/src/main/res/xml/accessibility_config.xml?raw';
+import androidFilePathsRaw from '../../android-app/app/src/main/res/xml/file_paths.xml?raw';
 import androidMainActivityRaw from '../../android-app/app/src/main/java/com/smc/phone/MainActivity.kt?raw';
 import ytMacroActivityRaw from '../../android-app/app/src/main/java/com/smc/phone/ytmacro/YtMacroActivity.kt?raw';
 import ytMacroServiceRaw from '../../android-app/app/src/main/java/com/smc/phone/ytmacro/MacroService.kt?raw';
@@ -116,6 +117,7 @@ export async function downloadAndroidGitHubZip(): Promise<void> {
   zip.file('app/src/main/res/values/themes.xml', androidThemesRaw);
   zip.file('app/src/main/res/values/strings.xml', androidStringsRaw);
   zip.file('app/src/main/res/xml/accessibility_config.xml', androidAccessibilityRaw);
+  zip.file('app/src/main/res/xml/file_paths.xml', androidFilePathsRaw);
   zip.file('app/src/main/java/com/smc/phone/MainActivity.kt', androidMainActivityRaw);
   zip.file('app/src/main/java/com/smc/phone/ytmacro/YtMacroActivity.kt', ytMacroActivityRaw);
   zip.file('app/src/main/java/com/smc/phone/ytmacro/MacroService.kt', ytMacroServiceRaw);

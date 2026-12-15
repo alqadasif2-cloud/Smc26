@@ -11,6 +11,7 @@ import {
   FileCode2,
   FileText,
   FolderArchive,
+  Layers,
   Pause,
   Play,
   Plus,
@@ -56,8 +57,9 @@ import LiveCandleChart, {
   type WatchStatePayload,
 } from './components/LiveCandleChart';
 import YtMacroSection from './components/YtMacroSection';
+import MergeShareSection from './components/MergeShareSection';
 
-type WorkspaceTab = 'control' | 'chart' | 'files' | 'answer' | 'alerts' | 'export' | 'ytmacro';
+type WorkspaceTab = 'control' | 'chart' | 'files' | 'answer' | 'alerts' | 'export' | 'ytmacro' | 'merge_share';
 
 const WATCH_MODE_OPTIONS = [
   { key: 'ai', label: '🧠 ذكاء اصطناعي (الأدق — يفهم أي صياغة)' },
@@ -669,7 +671,7 @@ export default function App() {
     }
   };
 
-  const runFetchCreateDownload = async () => {
+  const runFetchCreateDownload = async (stayOnTab = false) => {
     setErrorMsg('');
     setWorkflowRunning(true);
     try {
@@ -708,13 +710,47 @@ export default function App() {
       if (fileItemRef.current.ver === prevFileVer) {
         await pullLatestFileFromServer();
       }
-      setActiveTab('files');
-      showToast(`✅ تم جلب البيانات وإنشاء الملف (${fileItemRef.current.name}) والانتقال إلى صفحة الملف`);
+      if (!stayOnTab) {
+        setActiveTab('files');
+        showToast(`✅ تم جلب البيانات وإنشاء الملف (${fileItemRef.current.name}) والانتقال إلى صفحة الملف`);
+      } else {
+        showToast(`✅ تم جلب البيانات ودمج الأوامر في الملف (${fileItemRef.current.name}) بنجاح`);
+      }
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setWorkflowRunning(false);
     }
+  };
+
+  const runFetchCreateMergeInSection = async () => {
+    setErrorMsg('');
+    if (promptDraftRef.current.trim()) {
+      await dispatchCommand('set_prompt', { text: promptDraftRef.current });
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    await runFetchCreateDownload(true);
+  };
+
+  const handleMergeLocalPromptsAndData = () => {
+    setErrorMsg('');
+    const p = promptDraftRef.current.trim();
+    const d = dataItemRef.current.text.trim();
+    if (!p && !d) {
+      setErrorMsg('اكتب الأوامر أو اجلب البيانات الحية أولاً.');
+      return;
+    }
+    const parts: string[] = [];
+    if (p) parts.push(`=== الأوامر والتعليمات ===\n${p}`);
+    if (d) parts.push(`=== البيانات المجلوبة (${symbolRef.current || symbol}) ===\n${d}`);
+    const mergedText = parts.join('\n\n');
+    const mergedName = `SMC_${symbolRef.current || symbol}_merged.txt`;
+    setFileItem((prev) => ({
+      name: mergedName,
+      text: mergedText,
+      ver: prev.ver + 1,
+    }));
+    showToast(`✅ تم دمج الأوامر مع البيانات في الملف (${mergedName})`);
   };
 
   const handleCopy = async (text: string, label: string) => {
@@ -1263,6 +1299,18 @@ export default function App() {
             >
               <Youtube className="w-4 h-4 text-red-600" />
               <span>YT Macro</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('merge_share')}
+              className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 inline-flex items-center gap-1.5 ${
+                activeTab === 'merge_share'
+                  ? 'text-emerald-700 border-emerald-700 font-semibold'
+                  : 'border-transparent hover:text-emerald-700'
+              }`}
+            >
+              <Layers className="w-4 h-4 text-emerald-700" />
+              <span>الأوامر والدمج</span>
             </button>
           </nav>
 
@@ -2070,7 +2118,41 @@ export default function App() {
         )}
 
         {/* TAB 6: YT Macro Section */}
-        {activeTab === 'ytmacro' && <YtMacroSection />}
+        {activeTab === 'ytmacro' && (
+          <YtMacroSection
+            onAutoCompleteReturnToSmc={() => {
+              setActiveTab('control');
+              showToast('🎉 اكتمل الوضع التلقائي وتم إغلاق يوتيوب والعودة لواجهة SMC');
+            }}
+          />
+        )}
+
+        {/* TAB 7: Merge & Share Section */}
+        {activeTab === 'merge_share' && (
+          <MergeShareSection
+            symbol={symbol}
+            promptDraft={promptDraft}
+            setPromptDraft={setPromptDraft}
+            presetsList={presetsList}
+            selectedPreset={selectedPreset}
+            setSelectedPreset={setSelectedPreset}
+            copyBlockPreset={COPY_BLOCK_PRESET}
+            onSavePrompt={async (text) => {
+              await dispatchCommand('set_prompt', { text });
+            }}
+            onResetPrompt={async () => {
+              await dispatchCommand('reset_prompt');
+            }}
+            dataItem={dataItem}
+            fileItem={fileItem}
+            workflowRunning={workflowRunning}
+            onFetchCreateMergePrompts={runFetchCreateMergeInSection}
+            onMergeLocalPromptsAndData={handleMergeLocalPromptsAndData}
+            onCopy={handleCopy}
+            showToast={showToast}
+            setErrorMsg={setErrorMsg}
+          />
+        )}
       </main>
     </div>
   );

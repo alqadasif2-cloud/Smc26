@@ -51,6 +51,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -59,11 +60,13 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.tabs.TabLayout
 import com.smc.phone.ytmacro.MacroService
 import com.smc.phone.ytmacro.MacroStore
+import com.smc.phone.ytmacro.ScreenshotSaver
 import com.smc.phone.ytmacro.YtMacroActivity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -167,6 +170,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_ALERTS = 6
         private const val TAB_LOG = 7
         private const val TAB_YTMACRO = 8
+        private const val TAB_MERGE_SHARE = 9
 
         // Modern dark trading terminal palette
         private const val COL_BG = "#0B1120"
@@ -508,6 +512,13 @@ class MainActivity : AppCompatActivity() {
     // Tab 8: YT Macro views
     private lateinit var tvYtMacroStatus: TextView
 
+    // Tab 9: Merge & Share views
+    private lateinit var spMergePreset: Spinner
+    private lateinit var etMergePrompt: EditText
+    private lateinit var tvMergeFileInfo: TextView
+    private lateinit var tvMergeFilePreview: TextView
+    private lateinit var tvMergeShotsSummary: TextView
+
     private val settingsSendRunnable = Runnable {
         val params = pendingSettingsObj ?: collectParams()
         sendAction("set", params, quiet = true)
@@ -593,6 +604,7 @@ class MainActivity : AppCompatActivity() {
             scanLocalNetworkAsync(silent = true)
         }
         refreshYtMacroStatus()
+        refreshMergeShareUi()
     }
 
     override fun onPause() {
@@ -856,7 +868,7 @@ class MainActivity : AppCompatActivity() {
             setSelectedTabIndicatorHeight(dp(3))
             setTabTextColors(Color.parseColor("#94A3B8"), Color.parseColor("#F8FAFC"))
         }
-        val tabTitles = listOf("التحكم", "📈 الرسم البياني", "الأوامر", "البيانات", "الملف txt", "التحليل", "🔔 التنبيهات", "السجل والربط", "🎬 YT Macro")
+        val tabTitles = listOf("التحكم", "📈 الرسم البياني", "الأوامر", "البيانات", "الملف txt", "التحليل", "🔔 التنبيهات", "السجل والربط", "🎬 YT Macro", "📦 الأوامر والدمج")
         tabTitles.forEach { title -> tabLayout.addTab(tabLayout.newTab().setText(title)) }
         root.addView(tabLayout)
 
@@ -879,7 +891,8 @@ class MainActivity : AppCompatActivity() {
         val t6 = buildAlertsTab()
         val t7 = buildLogBridgeTab()
         val t8 = buildYtMacroTab()
-        tabContainers.addAll(listOf(t0, t1, t2, t3, t4, t5, t6, t7, t8))
+        val t9 = buildMergeShareTab()
+        tabContainers.addAll(listOf(t0, t1, t2, t3, t4, t5, t6, t7, t8, t9))
         tabContainers.forEachIndexed { idx, view ->
             view.visibility = if (idx == 0) View.VISIBLE else View.GONE
             contentHost.addView(view)
@@ -903,6 +916,8 @@ class MainActivity : AppCompatActivity() {
                     pullContentAsync("watch", saveToDownloads = false)
                 } else if (tab.position == TAB_YTMACRO) {
                     refreshYtMacroStatus()
+                } else if (tab.position == TAB_MERGE_SHARE) {
+                    refreshMergeShareUi()
                 }
             }
             override fun onTabUnselected(tab: TabLayout.Tab) {}
@@ -3053,6 +3068,298 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------- Tab 9: Merge Prompts + Data + YT Macro Images & Share ----------
+    private fun buildMergeShareTab(): View {
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(24))
+        }
+
+        // Card 1: Prompts section
+        val cPrompt = card(box, "1) القسم الخاص بالأوامر")
+        spMergePreset = labelRow(cPrompt, "أوامر جاهزة لإضافتها")
+        setSpinnerItems(spMergePreset, listOf("اختر أمراً جاهزاً...") + presetItems)
+
+        val rowPromptBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bAddP = makeBtn("➕ إضافة", "#334155") {
+            val p = spMergePreset.selectedItem?.toString() ?: ""
+            if (p.isNotBlank() && !p.startsWith("اختر")) {
+                val cur = etMergePrompt.text.toString().trimEnd()
+                val updated = if (cur.isEmpty()) p else "$cur\n$p"
+                etMergePrompt.setText(updated)
+                promptText = updated
+                if (::etPrompt.isInitialized) etPrompt.setText(updated)
+                notifyActionCompleted(true, "تمت إضافة الأمر الجاهز")
+            }
+        }
+        val bSaveP = makeBtn("💾 حفظ الأوامر", "#059669") {
+            val updated = etMergePrompt.text.toString()
+            promptText = updated
+            if (::etPrompt.isInitialized) etPrompt.setText(updated)
+            sendAction("set_prompt", JSONObject().put("text", updated), completionLabel = "حفظ الأوامر")
+        }
+        val bResetP = makeBtn("↩ استعادة", "#475569") {
+            sendAction("reset_prompt", pullContentAfter = "prompt", completionLabel = "استعادة الأوامر الأصلية")
+        }
+        listOf(bAddP, bSaveP, bResetP).forEach { b ->
+            b.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), dp(6))
+            }
+            rowPromptBtns.addView(b)
+        }
+        cPrompt.addView(rowPromptBtns)
+
+        cPrompt.addView(makeBtn("📋 إضافة تنسيق (Code Block) وحفظه", "#B45309") {
+            val cur = etMergePrompt.text.toString().trimEnd()
+            val updated = if (cur.contains("Code Block")) cur else (if (cur.isEmpty()) COPY_BLOCK_PRESET else "$cur\n$COPY_BLOCK_PRESET")
+            etMergePrompt.setText(updated)
+            promptText = updated
+            if (::etPrompt.isInitialized) etPrompt.setText(updated)
+            sendAction("set_prompt", JSONObject().put("text", updated), completionLabel = "تم حفظ تنسيق التعليمة")
+        })
+
+        etMergePrompt = styleEditText(EditText(this)).apply {
+            gravity = Gravity.TOP or Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            textSize = 13.5f
+            minLines = 5
+            maxLines = 9
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            hint = "اكتب أو عدّل الأوامر التي سيتم دمجها مع البيانات المجلوبة..."
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(0, dp(6), 0, 0)
+            }
+        }
+        cPrompt.addView(etMergePrompt)
+
+        // Card 2: Fetch Data + Create File + Merge Prompts
+        val cFetch = card(box, "2) جلب البيانات وإنشاء ملف ودمج الأوامر")
+        cFetch.addView(TextView(this).apply {
+            text = "يحفظ الأوامر أعلاه، ثم يجلب البيانات الحية من المنصة وينشئ الملف المدمج (.txt) جاهزاً للمشاركة."
+            setTextColor(Color.parseColor(COL_TEXT_SECONDARY))
+            textSize = 12f
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        cFetch.addView(makeBtn("📥 جلب البيانات وإنشاء ملف ودمج الأوامر", "#0284C7") {
+            val editedPrompt = etMergePrompt.text.toString()
+            promptText = editedPrompt
+            if (::etPrompt.isInitialized) etPrompt.setText(editedPrompt)
+            sendAction("set_prompt", JSONObject().put("text", editedPrompt), quiet = true)
+            mainHandler.postDelayed({
+                pendingAsyncTask = "fetch_make_file"
+                sendAction(
+                    "fetch_make_file",
+                    collectParams(),
+                    pullContentAfter = "file",
+                    completionLabel = "جلب البيانات وإنشاء الملف المدمج"
+                )
+            }, 250)
+        })
+
+        cFetch.addView(makeBtn("⚡ دمج الأوامر مع البيانات الحالية محلياً", "#334155") {
+            mergeLocalPromptsAndData()
+        })
+
+        tvMergeFileInfo = TextView(this).apply {
+            text = "الملف المدمج: لا يوجد بعد"
+            setTextColor(Color.parseColor(COL_ACCENT_CYAN))
+            setTypeface(typeface, Typeface.BOLD)
+            textSize = 12.5f
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        cFetch.addView(tvMergeFileInfo)
+
+        val previewScroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor(COL_SURFACE))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(160))
+        }
+        tvMergeFilePreview = TextView(this).apply {
+            text = "سيظهر هنا محتوى الملف المدمج (الأوامر + البيانات)..."
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            typeface = Typeface.MONOSPACE
+            textSize = 11.5f
+            setTextIsSelectable(true)
+        }
+        previewScroll.addView(tvMergeFilePreview)
+        cFetch.addView(previewScroll)
+
+        // Card 3: Merge File with YT Macro Screenshots & Share
+        val cShare = card(box, "3) دمج الملف مع صور YT Macro ومشاركتها")
+        tvMergeShotsSummary = TextView(this).apply {
+            setTextColor(Color.parseColor(COL_TEXT_PRIMARY))
+            textSize = 13f
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setBackgroundColor(Color.parseColor(COL_SURFACE))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+        }
+        cShare.addView(tvMergeShotsSummary)
+
+        cShare.addView(makeBtn("📤 دمج الملف مع صور YT Macro ومشاركتها", "#059669") {
+            shareMergedFileWithYtMacroImages()
+        })
+
+        val rowShotsActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bRefreshShots = makeBtn("🔄 تحديث الصور", "#334155") {
+            refreshMergeShareUi()
+        }
+        val bClearShots = makeBtn("🗑️ مسح قائمة الصور", "#B91C1C") {
+            ScreenshotSaver.clearCapturedShots(this)
+            refreshMergeShareUi()
+            notifyActionCompleted(true, "تم مسح قائمة صور YT Macro")
+        }
+        listOf(bRefreshShots, bClearShots).forEach { b ->
+            b.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), dp(4), dp(3), 0)
+            }
+            rowShotsActions.addView(b)
+        }
+        cShare.addView(rowShotsActions)
+
+        refreshMergeShareUi()
+        scroll.addView(box)
+        return scroll
+    }
+
+    private fun mergeLocalPromptsAndData() {
+        val p = if (::etMergePrompt.isInitialized) etMergePrompt.text.toString().trim() else promptText.trim()
+        val d = dataText.trim()
+        if (p.isEmpty() && d.isEmpty()) {
+            notifyActionCompleted(false, "لا توجد أوامر أو بيانات للدمج", "اكتب الأوامر أو اجلب البيانات أولاً")
+            return
+        }
+        val sym = spSymbol.selectedItem?.toString() ?: "XAUUSD"
+        val merged = buildString {
+            if (p.isNotEmpty()) {
+                append("=== الأوامر والتعليمات ===\n")
+                append(p)
+            }
+            if (d.isNotEmpty()) {
+                if (isNotEmpty()) append("\n\n")
+                append("=== البيانات المجلوبة ($sym) ===\n")
+                append(d)
+            }
+        }
+        fileName = "SMC_${sym}_merged.txt"
+        fileText = merged
+        if (::tvFileNameLabel.isInitialized) tvFileNameLabel.text = "الملف الحالي: $fileName"
+        if (::tvFileContent.isInitialized) tvFileContent.text = fileText
+        refreshMergeShareUi()
+        notifyActionCompleted(true, "تم دمج الأوامر مع البيانات محلياً", "$fileName (${merged.length} حرف)")
+    }
+
+    private fun refreshMergeShareUi() {
+        if (::etMergePrompt.isInitialized && !etMergePrompt.hasFocus() && promptText.isNotBlank()) {
+            if (etMergePrompt.text.toString() != promptText) {
+                etMergePrompt.setText(promptText)
+            }
+        }
+        if (::tvMergeFileInfo.isInitialized && ::tvMergeFilePreview.isInitialized) {
+            if (fileText.isNotBlank()) {
+                tvMergeFileInfo.text = "الملف المدمج: $fileName (${fileText.length} حرف)"
+                tvMergeFilePreview.text = fileText
+            } else {
+                tvMergeFileInfo.text = "الملف المدمج: لم يُنشأ بعد"
+                tvMergeFilePreview.text = "اضغط «جلب البيانات وإنشاء ملف ودمج الأوامر» أو «دمج محلي»..."
+            }
+        }
+        if (::tvMergeShotsSummary.isInitialized) {
+            val shots = ScreenshotSaver.syncFromMediaStoreIfEmpty(this)
+            tvMergeShotsSummary.text = if (shots.isEmpty()) {
+                "صور YT Macro الملتقطة: 0 صورة\n(افتح تبويب YT Macro والتقط صوراً أو شغّل الوضع التلقائي)"
+            } else {
+                val previewNames = shots.take(4).joinToString("\n") { "• ${it.name}" }
+                val more = if (shots.size > 4) "\n... (+${shots.size - 4} صور أخرى)" else ""
+                "صور YT Macro الملتقطة الجاهزة للدمج: ${shots.size} صورة ✅\n$previewNames$more"
+            }
+        }
+    }
+
+    private fun shareMergedFileWithYtMacroImages() {
+        if (fileText.isBlank() && (dataText.isNotBlank() || (::etMergePrompt.isInitialized && etMergePrompt.text.toString().isNotBlank()))) {
+            mergeLocalPromptsAndData()
+        }
+        val shots = ScreenshotSaver.syncFromMediaStoreIfEmpty(this)
+        if (fileText.isBlank() && shots.isEmpty()) {
+            notifyActionCompleted(false, "لا يوجد ملف ولا صور لمشاركتها", "أنشئ الملف أو التقط صوراً من YT Macro أولاً")
+            return
+        }
+
+        try {
+            val shareDir = File(cacheDir, "share").apply { mkdirs() }
+            shareDir.listFiles()?.forEach { old -> try { old.delete() } catch (_: Exception) {} }
+
+            val uris = ArrayList<Uri>()
+            if (fileText.isNotBlank()) {
+                val safeTxtName = fileName.ifBlank { "SMC_merged.txt" }
+                val txtOut = File(shareDir, safeTxtName)
+                txtOut.writeText(fileText, Charsets.UTF_8)
+                saveTextFileToDownloads(safeTxtName, fileText)
+                val txtUri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", txtOut)
+                uris.add(txtUri)
+            }
+
+            shots.forEachIndexed { idx, shot ->
+                try {
+                    val srcUri = Uri.parse(shot.uri)
+                    val safeImgName = shot.name.ifBlank { "YTMacro_${idx + 1}.png" }
+                    val imgOut = File(shareDir, "${idx + 1}_$safeImgName")
+                    if (srcUri.scheme == "file" && !srcUri.path.isNullOrBlank()) {
+                        File(srcUri.path!!).inputStream().use { input ->
+                            FileOutputStream(imgOut).use { output -> input.copyTo(output) }
+                        }
+                    } else {
+                        contentResolver.openInputStream(srcUri)?.use { input ->
+                            FileOutputStream(imgOut).use { output -> input.copyTo(output) }
+                        }
+                    }
+                    if (imgOut.exists() && imgOut.length() > 0) {
+                        uris.add(FileProvider.getUriForFile(this, "${packageName}.fileprovider", imgOut))
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            if (uris.isEmpty()) {
+                notifyActionCompleted(false, "تعذّر تجهيز الملفات للمشاركة")
+                return
+            }
+
+            val shareIntent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = if (fileText.isNotBlank()) "text/plain" else "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                    putExtra(Intent.EXTRA_SUBJECT, fileName.ifBlank { "SMC + YT Macro" })
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                val clip = ClipData.newUri(contentResolver, "SMC + YT Macro", uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "*/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    putExtra(Intent.EXTRA_SUBJECT, fileName.ifBlank { "SMC + YT Macro" })
+                    putExtra(Intent.EXTRA_TEXT, "ملف SMC المدمج مع ${shots.size} صورة من YT Macro")
+                    clipData = clip
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+
+            startActivity(Intent.createChooser(shareIntent, "مشاركة الملف المدمج مع صور YT Macro"))
+        } catch (e: Exception) {
+            notifyActionCompleted(false, "تعذّر مشاركة الملفات", e.message ?: "")
+        }
+    }
+
     private fun applyPrefsToSettingsUi() {
         etPairCode.setText(pairCode)
         spConnMode.setSelection(connModeIdx)
@@ -3909,6 +4216,7 @@ class MainActivity : AppCompatActivity() {
                     fileText = text
                     tvFileNameLabel.text = "الملف الحالي: $name"
                     tvFileContent.text = text
+                    refreshMergeShareUi()
                     if (saveToDownloads) {
                         val saved = saveTextFileToDownloads(name, text)
                         val msg = if (saved != null) "Downloads/SMC/$name" else name
@@ -3930,6 +4238,7 @@ class MainActivity : AppCompatActivity() {
                 "prompt" -> {
                     promptText = text
                     if (!etPrompt.hasFocus()) etPrompt.setText(text)
+                    if (::etMergePrompt.isInitialized && !etMergePrompt.hasFocus()) etMergePrompt.setText(text)
                 }
                 "lists" -> {
                     if (text != lastListsJson) {
@@ -4550,6 +4859,9 @@ class MainActivity : AppCompatActivity() {
                     presetItems = list.toMutableList()
                     if (!presetItems.contains(COPY_BLOCK_PRESET)) presetItems.add(0, COPY_BLOCK_PRESET)
                     setSpinnerItems(spPreset, listOf("اختر أمراً جاهزاً...") + presetItems)
+                    if (::spMergePreset.isInitialized) {
+                        setSpinnerItems(spMergePreset, listOf("اختر أمراً جاهزاً...") + presetItems)
+                    }
                 }
             }
             js.optJSONArray("mt5_indicators")?.let { arr ->

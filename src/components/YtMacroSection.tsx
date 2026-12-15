@@ -16,8 +16,13 @@ import {
 import { ActiveCursor, YouTubeStage } from './YouTubeStage';
 import { LinkStore, NamedLink } from '../lib/linkStore';
 import { MacroStore, Stroke, isSwipeStroke } from '../lib/macroStore';
+import { ScreenshotStore } from '../lib/screenshotStore';
 
-export default function YtMacroSection() {
+interface YtMacroSectionProps {
+  onAutoCompleteReturnToSmc?: () => void;
+}
+
+export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSectionProps = {}) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -59,13 +64,16 @@ export default function YtMacroSection() {
 
   // Toast & screenshots
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [screenshots, setScreenshots] = useState<string[]>([]);
+  const [screenshots, setScreenshots] = useState<string[]>(() =>
+    ScreenshotStore.load().slice(0, 6).map((s) => s.dataUrl)
+  );
   const toastTimerRef = useRef<number | null>(null);
 
   // Playback & Auto Mode cancellation & timing refs
   const playingRef = useRef(false);
   const lastRecordStepRef = useRef<number>(0);
   const activeLinkIndexRef = useRef<number>(0);
+  const activeVideoTitleRef = useRef<string | null>(null);
   const timeoutsRef = useRef<number[]>([]);
   const rafRef = useRef<number | null>(null);
 
@@ -325,7 +333,11 @@ export default function YtMacroSection() {
     setAutoStatusText(null);
     setAutoQualityLabel(null);
     if (completed) {
+      setInAppYoutubeActive(false);
+      setActiveVideoUrl(null);
+      setActiveVideoTitle(null);
       showToast(`اكتمل الوضع التلقائي لجميع الروابط (${videoLinks.length}) 🎉✅`);
+      onAutoCompleteReturnToSmc?.();
     } else {
       showToast('تم إيقاف الوضع التلقائي');
     }
@@ -398,8 +410,13 @@ export default function YtMacroSection() {
     runStep(0);
   };
 
+  useEffect(() => {
+    activeVideoTitleRef.current = activeVideoTitle;
+  }, [activeVideoTitle]);
+
   const handleScreenshotCaptured = (dataUrl: string) => {
-    setScreenshots((prev) => [dataUrl, ...prev].slice(0, 6));
+    const updated = ScreenshotStore.add(dataUrl, activeVideoTitleRef.current);
+    setScreenshots(updated.slice(0, 6).map((s) => s.dataUrl));
 
     if (playingRef.current || autoRunningRef.current) {
       return;

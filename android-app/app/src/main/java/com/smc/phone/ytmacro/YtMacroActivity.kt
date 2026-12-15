@@ -1852,6 +1852,22 @@ class YtMacroActivity : AppCompatActivity() {
                 "window.__ytAutoRunId = -1; if(window.__ytAutoTimer){clearInterval(window.__ytAutoTimer);window.__ytAutoTimer=null;}",
                 null
             )
+            if (completed) {
+                youtubeWebView.stopLoading()
+                youtubeWebView.loadUrl("about:blank")
+                youtubeWebView.onPause()
+                youtubeLoaded = false
+            }
+        }
+        if (completed) {
+            isManualLandscape = false
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (::youtubeContainer.isInitialized) {
+                youtubeContainer.visibility = View.GONE
+            }
+            if (::controlsScroll.isInitialized) {
+                controlsScroll.visibility = View.VISIBLE
+            }
         }
         updateQueueBadge()
         Toast.makeText(
@@ -1863,6 +1879,9 @@ class YtMacroActivity : AppCompatActivity() {
             },
             Toast.LENGTH_LONG
         ).show()
+        if (completed && !isFinishing && !isDestroyed) {
+            finish()
+        }
     }
 
     private fun selectedName(): String? {
